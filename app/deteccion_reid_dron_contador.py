@@ -63,13 +63,13 @@ MIN_REID_MODEL_VOTES = 3
 ENABLE_MODEL_COMPARISON = os.environ.get('REID_COMPARE', '1') == '1'
 
 # Pruebas en tiempo real (pruebas/monitor_tiempo_real.py): off | eficiencia | completo
-# Se configura en pruebas/config_pruebas.py (o con PRUEBAS_MODO). Por defecto 'off': el sistema funciona como antes.
+# Se configura en pruebas/config_pruebas.py. Por defecto 'off': el sistema funciona como antes.
 _APP_DIR = os.path.dirname(os.path.abspath(__file__))
 # La carpeta de pruebas puede llamarse 'pruebas' o 'tests': se detecta sola
 PRUEBAS_PKG = next((p for p in ('pruebas', 'tests')
                     if os.path.isfile(os.path.join(_APP_DIR, p, 'monitor_tiempo_real.py'))), 'pruebas')
 PRUEBAS_MODO = os.environ.get('PRUEBAS_MODO', '').strip().lower()
-if not PRUEBAS_MODO:                      # sin variable de entorno: se lee <carpeta>/config_pruebas.py
+if not PRUEBAS_MODO:                      
     try:
         import importlib
         PRUEBAS_MODO = str(importlib.import_module(f'{PRUEBAS_PKG}.config_pruebas').MODO).strip().lower()
@@ -388,7 +388,7 @@ class PersonTrack:
         return self.age < MAX_TRACK_AGE
 
 # ============================================================================
-# FUNCIONES DE TRACKING (mismo código anterior)
+# FUNCIONES DE TRACKING
 # ============================================================================
 
 def calculate_iou(bbox1, bbox2):
@@ -660,7 +660,7 @@ def main():
         primary_name=get_model_name(), primary_base=base,
         device=device, output_dir=STATS_OUTPUT_DIR, require_all_models=True)
 
-    # Monitor de pruebas en tiempo real (opcional, PRUEBAS_MODO=eficiencia|completo)
+    # Monitor de pruebas en tiempo real
     monitor = None
     if ENABLE_PRUEBAS:
         import importlib

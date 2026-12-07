@@ -38,6 +38,7 @@ MIN_DETECTION_CONFIDENCE = 0.6  # Confianza mínima de YOLO
 
 # Recomendaciones de captura
 RECOMMENDED_IMAGES = 15  # Número recomendado de imágenes
+MAX_IMAGES = 25  # Máximo de imágenes por persona, incluyendo las ya guardadas
 MINIMUM_IMAGES = 8  # Mínimo absoluto
 
 # ============================================================================
@@ -155,7 +156,19 @@ class CaptureManager:
     def __init__(self, save_path, person_name):
         self.save_path = save_path
         self.person_name = person_name
-        self.counter = len(os.listdir(save_path)) if os.path.exists(save_path) else 0
+        prefix = f"{person_name}_"
+        image_files = [
+            filename for filename in os.listdir(save_path)
+            if filename.startswith(prefix)
+            and filename.lower().endswith((".jpg", ".jpeg", ".png"))
+        ] if os.path.exists(save_path) else []
+        self.initial_captures = len(image_files)
+        counters = []
+        for filename in image_files:
+            suffix = os.path.splitext(filename)[0][len(prefix):]
+            if suffix.isdigit():
+                counters.append(int(suffix))
+        self.counter = max(counters, default=0)
 
         # Historial de capturas
         self.recent_captures = deque(maxlen=DIVERSITY_WINDOW)
@@ -174,6 +187,9 @@ class CaptureManager:
 
     def should_capture_auto(self, crop):
         """Decide si debe capturar automáticamente basado en calidad y diversidad"""
+        if not self.can_capture():
+            return False, f"Límite de {MAX_IMAGES} capturas alcanzado"
+
         # Verificar tiempo desde última captura
         if time.time() - self.last_auto_capture < MIN_DISTANCE_BETWEEN_CAPTURES:
             return False, "Muy pronto desde última captura"
@@ -194,8 +210,15 @@ class CaptureManager:
 
         return True, f"Calidad: {quality_score:.0f}%"
 
+    def can_capture(self):
+        """Indica si aún hay espacio para guardar capturas de esta persona."""
+        return self.initial_captures + self.successful_captures < MAX_IMAGES
+
     def save_capture(self, crop, quality_score, mode="manual"):
         """Guarda una captura"""
+        if not self.can_capture():
+            raise ValueError(f"Límite de {MAX_IMAGES} capturas alcanzado para {self.person_name}")
+
         self.counter += 1
         filename = f"{self.person_name}_{self.counter:03d}.jpg"
         filepath = os.path.join(self.save_path, filename)
@@ -223,10 +246,10 @@ class CaptureManager:
         avg_quality = np.mean(self.quality_scores) if self.quality_scores else 0
 
         return {
-            "total_captures": self.successful_captures,
+            "total_captures": self.initial_captures + self.successful_captures,
             "avg_quality": avg_quality,
             "rejected_total": self.total_attempts - self.successful_captures,
-            "progress": min(100, (self.successful_captures / RECOMMENDED_IMAGES) * 100)
+            "progress": min(100, (self.initial_captures + self.successful_captures) / MAX_IMAGES * 100)
         }
 
 # ============================================================================
@@ -276,11 +299,13 @@ def draw_capture_info(frame, manager, current_quality=None):
     line_height = 30
 
     info_lines = [
-        f"Capturas: {stats['total_captures']}/{RECOMMENDED_IMAGES}",
+        f"Capturas: {stats['total_captures']}/{MAX_IMAGES}",
         f"Calidad promedio: {stats['avg_quality']:.0f}%",
         f"Progreso: {stats['progress']:.0f}%",
         f"Modo: {'AUTO' if manager.auto_mode else 'MANUAL'}"
     ]
+    if not manager.can_capture():
+        info_lines.append("LÍMITE ALCANZADO")
 
     for i, line in enumerate(info_lines):
         y = panel_y + i * line_height
@@ -372,6 +397,7 @@ def main():
     print("🚀 INICIANDO CAPTURA")
     print("="*70)
     print(f"📊 Recomendación: Capturar al menos {RECOMMENDED_IMAGES} imágenes")
+    print(f"🔒 Máximo permitido: {MAX_IMAGES} imágenes")
     print(f"⚠️  Mínimo requerido: {MINIMUM_IMAGES} imágenes")
     print("\nControles:")
     print("  's' - Guardar imagen manualmente")
@@ -444,6 +470,9 @@ def main():
                 if should_capture:
                     filename, filepath = manager.save_capture(best_crop, quality_score, mode="auto")
                     print(f"📸 AUTO: {filename} - {reason}")
+                    if not manager.can_capture():
+                        manager.auto_mode = False
+                        print(f"⛔ Máximo de {MAX_IMAGES} capturas alcanzado; modo automático detenido")
                 else:
                     # Mostrar razón de rechazo
                     cv2.putText(display_frame, f"Esperando: {reason}", (x1, y2 + 25),
@@ -466,17 +495,24 @@ def main():
 
         elif key == ord('s') and best_crop is not None:
             # Captura manual
-            is_valid, quality_score, reasons = validate_image_quality(best_crop)
-
-            if is_valid:
-                filename, filepath = manager.save_capture(best_crop, quality_score, mode="manual")
-                print(f"💾 MANUAL: {filename} - Calidad: {quality_score:.0f}%")
+            if not manager.can_capture():
+                print(f"⛔ No se puede guardar: límite de {MAX_IMAGES} capturas alcanzado")
             else:
-                print(f"❌ No se puede guardar: {', '.join(reasons)}")
+                is_valid, quality_score, reasons = validate_image_quality(best_crop)
+
+                if is_valid:
+                    filename, filepath = manager.save_capture(best_crop, quality_score, mode="manual")
+                    print(f"💾 MANUAL: {filename} - Calidad: {quality_score:.0f}%")
+                else:
+                    print(f"❌ No se puede guardar: {', '.join(reasons)}")
 
         elif key == ord('a'):
             manager.auto_mode = not manager.auto_mode
-            print(f"🔁 Modo automático: {'ACTIVADO' if manager.auto_mode else 'DESACTIVADO'}")
+            if manager.auto_mode and not manager.can_capture():
+                manager.auto_mode = False
+                print(f"⛔ Límite de {MAX_IMAGES} capturas alcanzado; no se puede activar el modo automático")
+            else:
+                print(f"🔁 Modo automático: {'ACTIVADO' if manager.auto_mode else 'DESACTIVADO'}")
 
     # Resumen final
     cap.release()
