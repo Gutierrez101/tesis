@@ -6,8 +6,8 @@ Automatiza, en orden, lo que hay que tener listo ANTES de volar:
   2) base y evaluación de los extractores clásicos HOG / LBP / HSV (individual, parejas, triple)
 
 Uso (desde app/):
-    python pruebas/preparar_pruebas.py                     # pasos 1 y 2
-    python pruebas/preparar_pruebas.py --solo-clasicos     # solo el paso 2
+    python pruebas/preparar_pruebas.py                     
+    python pruebas/preparar_pruebas.py --solo-clasicos     
 """
 import os
 import sys
@@ -37,7 +37,12 @@ def main():
     a = ap.parse_args()
     res = []
     if not a.solo_clasicos:
-        res.append(('Bases .pkl de los 5 modelos', paso('1) Generar bases de los 5 modelos', ['generar_todas_las_bases.py'])))
+        res.append(('Aumento de datos y bases .pkl de los 5 modelos',
+                    paso('1) Generar augmentation y bases de los 5 modelos',
+                         ['generar_todas_las_bases.py'])))
+    else:
+        res.append(('Data augmentation', paso('1) Generar data augmentation',
+                                               ['aumento_datos_personas.py'])))
     cmd = [R + '/extractores_clasicos.py', '--todo'] + ([] if a.sin_deep_en_clasicos else ['--con-deep', '--modelos', 'sistema'])
     res.append(('Extractores clásicos (HOG/LBP/HSV)', paso('2) Base + evaluación de extractores clásicos', cmd)))
     if a.con_suite and os.path.exists(os.path.join(PRUEBAS_DIR, 'pruebas_uav_reid.py')):

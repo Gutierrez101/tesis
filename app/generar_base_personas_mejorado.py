@@ -25,6 +25,7 @@ from sklearn.metrics.pairwise import cosine_similarity
 import matplotlib.pyplot as plt
 import seaborn as sns
 from config import PERSONAS_BASE, BASE_EMBEDDINGS, MODEL_PATH, DATA_DIR
+from aumento_datos_personas import es_imagen_aumentada
 
 # ============================================================================
 # CONFIGURACIÓN
@@ -221,6 +222,7 @@ def generate_embeddings_for_person(person_dir, person_name, extractor):
         return None
 
     print(f"📸 Imágenes encontradas: {len(image_files)}")
+    variantes_persistidas = any(es_imagen_aumentada(f) for f in image_files)
 
     for img_file in image_files:
         img_path = os.path.join(person_dir, img_file)
@@ -236,8 +238,8 @@ def generate_embeddings_for_person(person_dir, person_name, extractor):
         # Redimensionar
         image_resized = cv2.resize(image, (128, 256))
 
-        # Data augmentation
-        augmented_images = augment_image(image_resized)
+        # Consume variantes guardadas sin volver a aumentarlas.
+        augmented_images = [image_resized] if variantes_persistidas else augment_image(image_resized)
 
         # Extraer embeddings de todas las versiones
         for aug_img in augmented_images:
@@ -254,8 +256,10 @@ def generate_embeddings_for_person(person_dir, person_name, extractor):
     quality_scores = np.array(quality_scores)
 
     print(f"🧠 Embeddings generados: {len(embeddings)}")
-    if USE_AUGMENTATION:
+    if USE_AUGMENTATION and not variantes_persistidas:
         print(f"   (incluyendo augmentation)")
+    elif variantes_persistidas:
+        print("   (originales y variantes aumentadas persistidas)")
 
     # Filtrar outliers
     if FILTER_OUTLIERS:

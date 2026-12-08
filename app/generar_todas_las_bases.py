@@ -26,6 +26,7 @@ os.environ.setdefault('MPLBACKEND', 'Agg')
 import torch
 from feature_extractors import ALL_MODELS
 from config import DATA_DIR
+from aumento_datos_personas import generar_variantes
 import generar_base_personas_mejorado as gen
 
 
@@ -44,6 +45,8 @@ def main(argv):
     if desconocidos:
         print(f"❌ Modelos no válidos: {desconocidos}\n   Opciones: {ALL_MODELS}")
         return
+
+    generar_variantes()
 
     print("=" * 70)
     print(f"🏭 GENERACIÓN AUTOMÁTICA DE BASES: {', '.join(modelos)}")
