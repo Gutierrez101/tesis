@@ -139,8 +139,13 @@ class ExtractoresClasicos:
 
 
 def parsear_persona(carpeta):
+    """Misma regla que generar_base_personas_mejorado.py.
+
+    Formato con identificador: Nombre_Apellido_Identificador.
+    Si no hay al menos tres partes, todo el nombre de carpeta es el nombre.
+    """
     partes = carpeta.split('_')
-    if len(partes) >= 2:
+    if len(partes) >= 3:
         return ' '.join(partes[:-1]).replace('_', ' ').title(), partes[-1]
     return carpeta.replace('_', ' ').title(), '0000000000'
 

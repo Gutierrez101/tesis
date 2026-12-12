@@ -29,6 +29,12 @@ from config import DATA_DIR
 from aumento_datos_personas import generar_variantes
 import generar_base_personas_mejorado as gen
 
+# El extractor clásico construye una galería adicional desde personas_base.
+_TESTS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'tests')
+if _TESTS_DIR not in sys.path:
+    sys.path.insert(0, _TESTS_DIR)
+from extractores_clasicos import generar_base as generar_base_clasica
+
 
 def _liberar_memoria():
     gc.collect()
@@ -71,6 +77,17 @@ def main(argv):
         filas.append(fila)
         _liberar_memoria()
 
+    # Generar la galería clásica desde las mismas carpetas de personas_base.
+    print("\n\n" + "=" * 70)
+    print("🎨 GENERACIÓN DE BASE CLÁSICA HOG + LBP + HSV")
+    print("=" * 70)
+    try:
+        ruta_clasica = generar_base_clasica()
+        if ruta_clasica:
+            print(f"✅ Base HOG/LBP/HSV guardada en: {ruta_clasica}")
+    except Exception as e:
+        print(f"❌ No se pudo generar la base clásica: {type(e).__name__}: {e}")
+
     # ---------------- resumen ----------------
     columnas = ["modelo", "estado", "dim", "personas", "imagenes", "calidad_prom",
                 "consistencia_prom", "umbral", "accuracy", "segundos", "base_path", "error"]
@@ -90,7 +107,7 @@ def main(argv):
         con = f"{r['consistencia_prom']:.1f}%" if 'consistencia_prom' in r else "-"
         print(f"{r['modelo']:<20}{r['estado']:<10}{r.get('dim', '-'):>6}{acc:>11}{con:>10}{r['segundos']:>11}")
     print(f"\n💾 Resumen guardado en: {ruta}")
-    print("💡 Siguiente paso:  REID_COMPARE=1 python deteccion_reid_dron_contador.py")
+    print("💡 Siguiente paso:  python deteccion_reid_dron_contador.py")
 
 
 if __name__ == "__main__":

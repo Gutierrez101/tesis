@@ -1,4 +1,5 @@
 import os
+import sys
 import cv2
 from ultralytics import YOLO
 import torch
@@ -14,8 +15,28 @@ from datetime import datetime
 import json
 import csv
 import logging
-from config import DATA_DIR, BASE_EMBEDDINGS, VISUALIZATIONS_DIR
+from config import (
+    DATA_DIR, BASE_EMBEDDINGS, VISUALIZATIONS_DIR,
+    CLASSIC_REID_WEIGHTS, CLASSIC_REID_DEFAULT_THRESHOLD,
+)
 from visualization_handler import VisualizationHandler, VisualizationConfig
+
+# Reutilizar los descriptores clásicos implementados en el módulo de pruebas.
+_TESTS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tests")
+if _TESTS_DIR not in sys.path:
+    sys.path.insert(0, _TESTS_DIR)
+from extractores_clasicos import (
+    ExtractoresClasicos, cargar_base_clasica,
+    generar_base as generar_base_clasica,
+)
+
+# ============================================================================
+# CONFIGURACIÓN DE RE-IDENTIFICACIÓN HÍBRIDA
+# ============================================================================
+CLASSIC_MODEL_NAME = "hog+lbp+hsv"
+CLASSIC_REID_ENABLED = os.environ.get("REID_CLASSIC", "1").strip().lower() not in (
+    "0", "false", "no", "off"
+)
 
 # ============================================================================
 # CONFIGURACIÓN DE LOGGING
@@ -445,14 +466,54 @@ def match_detections_to_tracks(detections, tracks):
 def identificar(embedding, base, threshold=IDENTIFICATION_THRESHOLD):
     if not base:
         return "Desconocido", 0.0
-    emb_np = embedding.cpu().numpy()
+    emb_np = embedding.detach().cpu().numpy() if hasattr(embedding, "detach") else np.asarray(embedding)
     base_embs = np.array([p["embedding"] for p in base])
     similarities = cosine_similarity([emb_np], base_embs)[0]
-    max_idx = np.argmax(similarities)
-    mejor_score = similarities[max_idx]
+    max_idx = int(np.argmax(similarities))
+    mejor_score = float(similarities[max_idx])
     if mejor_score >= threshold:
         return base[max_idx]["nombre"], mejor_score
     return "Desconocido", mejor_score
+
+
+def cargar_umbral_clasico():
+    """Lee el umbral guardado por tests/extractores_clasicos.py --evaluar."""
+    override = os.environ.get("REID_CLASSIC_THRESHOLD")
+    if override not in (None, ""):
+        return float(override)
+    ruta = os.path.join(DATA_DIR, "umbrales_clasicos.json")
+    if os.path.isfile(ruta):
+        try:
+            with open(ruta, "r", encoding="utf-8") as archivo:
+                umbrales = json.load(archivo)
+            valor = umbrales.get(CLASSIC_MODEL_NAME)
+            if valor is not None:
+                return float(valor)
+        except (OSError, ValueError, TypeError) as error:
+            logger.warning("No se pudo leer %s: %s", ruta, error)
+    return float(CLASSIC_REID_DEFAULT_THRESHOLD)
+
+
+def identificar_clasico(crop, base_clasica, extractor_clasico, threshold):
+    """Compara HOG, LBP y HSV y combina sus similitudes por persona."""
+    descriptores = extractor_clasico.descriptores(crop)
+    similitudes = base_clasica.sims(descriptores)
+    pesos = {k: float(CLASSIC_REID_WEIGHTS[k]) for k in ("hog", "lbp", "hsv")}
+    suma_pesos = sum(pesos.values())
+    if suma_pesos <= 0:
+        raise ValueError("Los pesos HOG/LBP/HSV deben sumar más de cero.")
+    pesos = {k: v / suma_pesos for k, v in pesos.items()}
+    puntuaciones = (
+        pesos["hog"] * np.asarray(similitudes["hog"], dtype=np.float32) +
+        pesos["lbp"] * np.asarray(similitudes["lbp"], dtype=np.float32) +
+        pesos["hsv"] * np.asarray(similitudes["hsv"], dtype=np.float32)
+    )
+    if puntuaciones.size != len(base_clasica.nombres):
+        raise ValueError("La base clásica no coincide con sus etiquetas.")
+    mejor_idx = int(np.argmax(puntuaciones))
+    mejor_score = float(puntuaciones[mejor_idx])
+    identidad = base_clasica.nombres[mejor_idx] if mejor_score >= float(threshold) else "Desconocido"
+    return identidad, mejor_score
 
 # ============================================================================
 # VISUALIZACIÓN MEJORADA CON CONTADORES
@@ -648,17 +709,56 @@ def main():
     extractor = build_extractor(device=device)
     print("✅ Extractor cargado")
 
-    # Cargar base
-    print(f"\n📚 Cargando base de datos...")
-    with open(get_base_path(), "rb") as f:
+    # Cargar base profunda principal.
+    ruta_base_principal = get_base_path()
+    if not os.path.isfile(ruta_base_principal):
+        logger.error("No existe %s. Ejecuta python generar_todas_las_bases.py", ruta_base_principal)
+        return
+    print(f"\n📚 Cargando base profunda ({get_model_name()})...")
+    with open(ruta_base_principal, "rb") as f:
         base = pickle.load(f)
-    print(f"✅ Base: {len(base)} persona(s)")
-    umbral_principal = get_threshold()   # umbral del modelo principal (config.py)
+    if not base:
+        logger.error("La base profunda está vacía: %s", ruta_base_principal)
+        return
+    print(f"✅ Base profunda: {len(base)} persona(s)")
+    umbral_principal = get_threshold()
 
-    # Re-ID obligatorio con las cinco arquitecturas; el panel sí es opcional.
+    # Cargar o generar galería HOG/LBP/HSV desde las mismas carpetas.
+    base_clasica = extractor_clasico = None
+    umbral_clasico = None
+    if CLASSIC_REID_ENABLED:
+        try:
+            print("\n🎨 Cargando base clásica HOG/LBP/HSV...")
+            base_clasica = cargar_base_clasica()
+            if base_clasica is None:
+                print("   No existe base_extractores.pkl; generando desde personas_base...")
+                generar_base_clasica()
+                base_clasica = cargar_base_clasica()
+            if base_clasica is None:
+                raise RuntimeError("No se pudo crear/cargar data/base_extractores.pkl")
+
+            nombres_profundos = {p["nombre"] for p in base}
+            if nombres_profundos != set(base_clasica.nombres):
+                print("   ⚠️ Etiquetas distintas; regenerando galería clásica...")
+                generar_base_clasica()
+                base_clasica = cargar_base_clasica()
+            if base_clasica is None or nombres_profundos != set(base_clasica.nombres):
+                raise RuntimeError("Las galerías no contienen las mismas etiquetas. Regenera todas las bases.")
+
+            extractor_clasico = ExtractoresClasicos()
+            umbral_clasico = cargar_umbral_clasico()
+            print(f"✅ HOG/LBP/HSV: {len(base_clasica.nombres)} personas, "
+                  f"pesos={CLASSIC_REID_WEIGHTS}, umbral={umbral_clasico:.3f}")
+        except Exception as error:
+            logger.warning("HOG/LBP/HSV desactivado por error: %s: %s", type(error).__name__, error)
+            base_clasica = extractor_clasico = None
+
     comparador = MultiModelEvaluator(
         primary_name=get_model_name(), primary_base=base,
         device=device, output_dir=STATS_OUTPUT_DIR, require_all_models=True)
+    voting_models = list(ALL_MODELS)
+    if base_clasica is not None:
+        voting_models.append(CLASSIC_MODEL_NAME)
 
     # Monitor de pruebas en tiempo real
     monitor = None
@@ -764,7 +864,8 @@ def main():
     print("🚀 INICIANDO DETECCIÓN Y CONTEO")
     print("="*70)
     print(f"🔎 Análisis inicial: {REID_ANALYSIS_SECONDS:.0f}s; consenso de "
-          f"{MIN_REID_MODEL_VOTES}/{len(ALL_MODELS)} arquitecturas")
+          f"{MIN_REID_MODEL_VOTES}/{len(voting_models)} modalidades "
+          f"(cinco arquitecturas + HOG/LBP/HSV si está disponible)")
     print("⌨️  Controles:")
     print("   - 'q': Salir (guarda estadísticas)")
     print("   - 's': Guardar estadísticas ahora")
@@ -932,6 +1033,14 @@ def main():
                                     (primary_identity, primary_confidence, ms_reid),
                                     primary_embedding=emb)
 
+                                if base_clasica is not None and extractor_clasico is not None:
+                                    t_clasico = time.perf_counter()
+                                    identidad_clasica, confianza_clasica = identificar_clasico(
+                                        crop_resized, base_clasica, extractor_clasico, umbral_clasico)
+                                    ms_clasico = (time.perf_counter() - t_clasico) * 1000
+                                    model_results[CLASSIC_MODEL_NAME] = (
+                                        identidad_clasica, confianza_clasica, ms_clasico)
+
                                 if not track.reid_analysis_complete:
                                     if track.reid_analysis_started_at is None:
                                         track.reid_analysis_started_at = time.monotonic()
@@ -939,7 +1048,7 @@ def main():
                                     elapsed = time.monotonic() - track.reid_analysis_started_at
                                     if elapsed >= REID_ANALYSIS_SECONDS:
                                         identity, confidence, votes = resolve_temporal_consensus(
-                                            track.reid_analysis_samples,
+                                            track.reid_analysis_samples, model_names=voting_models,
                                             min_votes=MIN_REID_MODEL_VOTES)
                                         track.reid_analysis_complete = True
                                         track.reid_analysis_samples.clear()
@@ -951,7 +1060,8 @@ def main():
                                         identity, confidence = "Desconocido", 0.0
                                 else:
                                     identity, confidence, _ = resolve_temporal_consensus(
-                                        [model_results], min_votes=MIN_REID_MODEL_VOTES)
+                                        [model_results], model_names=voting_models,
+                                        min_votes=MIN_REID_MODEL_VOTES)
                                     track.update_identity(identity, confidence, frame_count)
 
                                 # Pruebas en tiempo real (solo si PRUEBAS_MODO está activo)
