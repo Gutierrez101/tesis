@@ -907,10 +907,18 @@ def main():
             logger.warning("HOG/LBP/HSV desactivado por error: %s: %s", type(error).__name__, error)
             base_clasica = extractor_clasico = None
 
+    # Las arquitecturas auxiliares son opcionales: una falla de pesos o checkpoint
+    # no debe detener las demás modalidades que sí pudieron inicializarse.
     comparador = MultiModelEvaluator(
-        primary_name=get_model_name(), primary_base=base,
-        device=device, output_dir=STATS_OUTPUT_DIR, require_all_models=True)
-    voting_models = list(ALL_MODELS)
+        primary_name=get_model_name(),
+        primary_base=base,
+        device=device,
+        output_dir=STATS_OUTPUT_DIR,
+        require_all_models=False,
+    )
+
+    # Solo se consideran en el consenso las arquitecturas que se cargaron.
+    voting_models = list(comparador.slots.keys())
     if base_clasica is not None:
         voting_models.append(CLASSIC_MODEL_NAME)
 
