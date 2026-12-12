@@ -132,8 +132,11 @@ class _Slot:
         order = np.argsort(-sims)
         i = int(order[0])
         score = float(sims[i])
+        margin = score - float(sims[order[1]]) if len(order) > 1 else 1.0
+        min_margin = float(os.environ.get("REID_MIN_MARGIN", "0.02"))
         ranked_names = [self.names[index] for index in order]
-        return (self.names[i] if score >= self.threshold else "Desconocido"), score, ranked_names
+        accepted = score >= self.threshold and margin >= min_margin
+        return (self.names[i] if accepted else "Desconocido"), score, ranked_names
 
 
 class MultiModelEvaluator:
@@ -218,11 +221,17 @@ class MultiModelEvaluator:
                 if self.require_all_models:
                     raise
 
-        # Consenso = identidad más votada (solo con >= 3 modelos y sin empate)
+        # "Desconocido" no es una identidad candidata para calcular consenso.
+        # Exige al menos dos modelos identificando el mismo nombre, sin empate.
         consensus = None
-        if len(results) >= 3:
-            top = Counter(r[0] for r in results.values()).most_common(2)
-            if len(top) == 1 or top[0][1] > top[1][1]:
+        known_votes = Counter(
+            result[0] for result in results.values()
+            if result[0] != "Desconocido"
+        )
+        if known_votes:
+            top = known_votes.most_common(2)
+            second_votes = top[1][1] if len(top) > 1 else 0
+            if top[0][1] >= 2 and top[0][1] > second_votes:
                 consensus = top[0][0]
 
         prim_ident = results[self.primary][0]
@@ -269,7 +278,7 @@ class MultiModelEvaluator:
         print("\n" + "=" * 100)
         print("🔬 COMPARACIÓN DE MODELOS EN VIVO")
         print("=" * 100)
-        print(f"{'Modelo':<28}{'Inf.':>6}{'%Ident':>8}{'Conf':>7}{'ms':>7}"
+        print(f"{'Modelo':<28}{'Inf.':>6}{'%Pasa':>8}{'Conf':>7}{'ms':>7}"
               f"{'Cambios%':>10}{'Acuerdo%':>10}{'Consenso%':>11}")
         print("-" * 100)
         f = lambda v: "-" if v is None else v
@@ -279,8 +288,9 @@ class MultiModelEvaluator:
                   f"{str(f(r['pct_acuerdo_con_principal'])):>10}"
                   f"{str(f(r['pct_acuerdo_con_consenso'])):>11}")
         print("=" * 100)
-        print("Cambios% = cuánto cambia la identidad de un mismo track (menos = más estable)")
-        print("Acuerdo% = coincidencia con el modelo principal | Consenso% = con la mayoría (≥3 modelos)")
+        print("%Pasa = inferencias que superan umbral y margen de ambiguedad; NO es accuracy.")
+        print("Cambios% = variación de identidad en un track (menos = más estable).")
+        print("Acuerdo% = coincidencia con el principal; consenso solo cuando >=2 modelos identifican el mismo nombre.")
 
     def save(self):
         ts = datetime.now().strftime("%Y%m%d_%H%M%S")
