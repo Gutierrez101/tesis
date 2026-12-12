@@ -19,6 +19,14 @@ IDENTIFICATION_THRESHOLDS = {
 }
 DEFAULT_THRESHOLD = 0.70
 
+# Pesos de la fusión clásica. HSV depende directamente del color de vestimenta.
+CLASSIC_REID_WEIGHTS = {
+    'hog': 0.50,
+    'lbp': 0.30,
+    'hsv': 0.20,
+}
+CLASSIC_REID_DEFAULT_THRESHOLD = 0.90
+
 # Ruta para visualizaciones
 VISUALIZATIONS_DIR = os.path.join(DATA_DIR, 'visualizaciones')
 
