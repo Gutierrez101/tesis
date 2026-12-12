@@ -278,7 +278,7 @@ class MultiModelEvaluator:
         print("\n" + "=" * 100)
         print("🔬 COMPARACIÓN DE MODELOS EN VIVO")
         print("=" * 100)
-        print(f"{'Modelo':<28}{'Inf.':>6}{'%>Umbr':>8}{'Conf':>7}{'ms':>7}"
+        print(f"{'Modelo':<28}{'Inf.':>6}{'%Pasa':>8}{'Conf':>7}{'ms':>7}"
               f"{'Cambios%':>10}{'Acuerdo%':>10}{'Consenso%':>11}")
         print("-" * 100)
         f = lambda v: "-" if v is None else v
@@ -288,7 +288,7 @@ class MultiModelEvaluator:
                   f"{str(f(r['pct_acuerdo_con_principal'])):>10}"
                   f"{str(f(r['pct_acuerdo_con_consenso'])):>11}")
         print("=" * 100)
-        print(">%Umbr = inferencias que superan el umbral; NO es accuracy.")
+        print("%Pasa = inferencias que superan umbral y margen de ambiguedad; NO es accuracy.")
         print("Cambios% = variación de identidad en un track (menos = más estable).")
         print("Acuerdo% = coincidencia con el principal; consenso solo cuando >=2 modelos identifican el mismo nombre.")
 

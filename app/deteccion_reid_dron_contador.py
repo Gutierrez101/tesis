@@ -18,6 +18,7 @@ import logging
 from config import (
     DATA_DIR, BASE_EMBEDDINGS, VISUALIZATIONS_DIR,
     CLASSIC_REID_WEIGHTS, CLASSIC_REID_DEFAULT_THRESHOLD,
+    DEFAULT_IDENTIFICATION_MIN_MARGIN,
 )
 from visualization_handler import VisualizationHandler, VisualizationConfig
 
@@ -84,7 +85,9 @@ MIN_REID_MODEL_VOTES = int(os.environ.get("REID_MIN_VOTES", "3"))
 REID_DECISION_MODE = os.environ.get("REID_DECISION_MODE", "consensus").strip().lower()
 if REID_DECISION_MODE not in ("consensus", "primary"):
     raise ValueError("REID_DECISION_MODE debe ser 'consensus' o 'primary'.")
-IDENTIFICATION_MIN_MARGIN = float(os.environ.get("REID_MIN_MARGIN", "0.02"))
+IDENTIFICATION_MIN_MARGIN = float(os.environ.get(
+    "REID_MIN_MARGIN", str(DEFAULT_IDENTIFICATION_MIN_MARGIN)
+))
 
 # El panel de comparación es opcional; las cinco arquitecturas se usan siempre
 # para confirmar la identidad.
@@ -800,7 +803,7 @@ def render_dashboard(frame, counter, fps, comparador, show_models, tracks,
         _dashboard_text(canvas, "COMPARACION DE MODELOS", x, 580, 0.43,
                         (115, 194, 255), 1)
         _dashboard_text(canvas, "MODELO", x, 608, 0.33, (150, 164, 180), 1)
-        _dashboard_text(canvas, ">UMBR", x + 155, 608, 0.33, (150, 164, 180), 1)
+        _dashboard_text(canvas, "PASA", x + 155, 608, 0.33, (150, 164, 180), 1)
         _dashboard_text(canvas, "SIM", x + 235, 608, 0.33, (150, 164, 180), 1)
         _dashboard_text(canvas, "ms", x + 315, 608, 0.33, (150, 164, 180), 1)
         for i, row in enumerate(comparador.summary()[:6]):
@@ -813,7 +816,7 @@ def render_dashboard(frame, counter, fps, comparador, show_models, tracks,
             _dashboard_text(canvas, f"{row['pct_identificadas']:.0f}%", x + 155, yy, 0.36, color, 1)
             _dashboard_text(canvas, f"{row['conf_media']:.2f}", x + 235, yy, 0.36, color, 1)
             _dashboard_text(canvas, ms, x + 315, yy, 0.36, color, 1)
-        _dashboard_text(canvas, "%>UMBR = porcentaje que supera umbral, no accuracy.",
+        _dashboard_text(canvas, "%PASA = supera umbral y margen; no es accuracy.",
                         x, 834, 0.30, (160, 172, 186), 1)
         _dashboard_text(canvas, "La exactitud requiere etiquetas reales.", x, 854,
                         0.32, (160, 172, 186), 1)
