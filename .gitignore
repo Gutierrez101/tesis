@@ -1,6 +1,7 @@
 # Entornos virtuales
 reid-env/
 venv/
+.venv/
 .env/
 *.env
 data/
