@@ -77,7 +77,14 @@ MIN_CONFIDENCE = 0.4
 IDENTIFICATION_THRESHOLD = 0.70
 REID_UPDATE_INTERVAL = 5
 REID_ANALYSIS_SECONDS = 2.0
-MIN_REID_MODEL_VOTES = 3
+MIN_REID_MODEL_VOTES = int(os.environ.get("REID_MIN_VOTES", "3"))
+
+# "consensus": acuerdo entre varias arquitecturas.
+# "primary": estabilidad temporal del modelo configurado en REID_MODEL.
+REID_DECISION_MODE = os.environ.get("REID_DECISION_MODE", "consensus").strip().lower()
+if REID_DECISION_MODE not in ("consensus", "primary"):
+    raise ValueError("REID_DECISION_MODE debe ser 'consensus' o 'primary'.")
+IDENTIFICATION_MIN_MARGIN = float(os.environ.get("REID_MIN_MARGIN", "0.02"))
 
 # El panel de comparación es opcional; las cinco arquitecturas se usan siempre
 # para confirmar la identidad.
@@ -464,16 +471,19 @@ def match_detections_to_tracks(detections, tracks):
     return matched, unmatched_detections, unmatched_tracks
 
 def identificar(embedding, base, threshold=IDENTIFICATION_THRESHOLD):
+    """Compara contra la galería y aplica umbral + margen entre top-1 y top-2."""
     if not base:
         return "Desconocido", 0.0
     emb_np = embedding.detach().cpu().numpy() if hasattr(embedding, "detach") else np.asarray(embedding)
-    base_embs = np.array([p["embedding"] for p in base])
+    base_embs = np.asarray([p["embedding"] for p in base], dtype=np.float32)
     similarities = cosine_similarity([emb_np], base_embs)[0]
-    max_idx = int(np.argmax(similarities))
-    mejor_score = float(similarities[max_idx])
-    if mejor_score >= threshold:
-        return base[max_idx]["nombre"], mejor_score
-    return "Desconocido", mejor_score
+    order = np.argsort(similarities)[::-1]
+    best_idx = int(order[0])
+    best_score = float(similarities[best_idx])
+    margin = best_score - float(similarities[order[1]]) if len(order) > 1 else 1.0
+    if best_score >= float(threshold) and margin >= IDENTIFICATION_MIN_MARGIN:
+        return base[best_idx]["nombre"], best_score
+    return "Desconocido", best_score
 
 
 def cargar_umbral_clasico():
@@ -492,6 +502,15 @@ def cargar_umbral_clasico():
         except (OSError, ValueError, TypeError) as error:
             logger.warning("No se pudo leer %s: %s", ruta, error)
     return float(CLASSIC_REID_DEFAULT_THRESHOLD)
+
+
+def resolver_identidad(samples, voting_models):
+    """Aplica la política configurada; primary es diagnóstico, no accuracy."""
+    if REID_DECISION_MODE == "primary":
+        return resolve_temporal_consensus(
+            samples, model_names=[get_model_name()], min_votes=1)
+    return resolve_temporal_consensus(
+        samples, model_names=voting_models, min_votes=MIN_REID_MODEL_VOTES)
 
 
 def identificar_clasico(crop, base_clasica, extractor_clasico, threshold):
@@ -542,17 +561,19 @@ def draw_track_info(frame, track, show_confidence_bar=True):
     conf_text = f" ({track.current_confidence:.2f})"
     full_label = label + conf_text
 
+    # Etiqueta compacta y limitada al frame.
+    label_scale, label_thickness = 0.55, 1
     (text_width, text_height), baseline = cv2.getTextSize(
-        full_label, cv2.FONT_HERSHEY_SIMPLEX, FONT_SCALE, 2
+        full_label, cv2.FONT_HERSHEY_SIMPLEX, label_scale, label_thickness
     )
-
+    label_x = max(0, min(x1, frame.shape[1] - text_width - 4))
+    label_y = max(text_height + 8, y1 - 4)
     cv2.rectangle(frame,
-                  (x1, y1 - text_height - 10),
-                  (x1 + text_width, y1),
+                  (label_x, label_y - text_height - 7),
+                  (label_x + text_width + 6, label_y + 2),
                   color, -1)
-
-    cv2.putText(frame, full_label, (x1, y1 - 5),
-                cv2.FONT_HERSHEY_SIMPLEX, FONT_SCALE, (0, 0, 0), 2)
+    cv2.putText(frame, full_label, (label_x + 3, label_y - 2),
+                cv2.FONT_HERSHEY_SIMPLEX, label_scale, (0, 0, 0), label_thickness)
 
     if show_confidence_bar and track.current_identity != "Desconocido":
         bar_height = 8
@@ -684,6 +705,127 @@ def draw_counting_panel(frame, counter, fps):
                        cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 2)
             y_offset += 25
 
+
+# ============================================================================
+# INTERFAZ: CÁMARA Y PANEL LATERAL INDEPENDIENTES
+# ============================================================================
+DASHBOARD_WIDTH = 1600
+DASHBOARD_HEIGHT = 900
+DASHBOARD_SIDEBAR_WIDTH = 440
+
+
+def _dashboard_text(canvas, text, x, y, scale=0.48, color=(225, 230, 235),
+                    thickness=1, max_width=None):
+    text = str(text)
+    if max_width:
+        while text and cv2.getTextSize(
+                text, cv2.FONT_HERSHEY_SIMPLEX, scale, thickness)[0][0] > max_width:
+            text = text[:-2] + "…"
+    cv2.putText(canvas, text, (int(x), int(y)), cv2.FONT_HERSHEY_SIMPLEX,
+                scale, color, thickness, cv2.LINE_AA)
+
+
+def render_dashboard(frame, counter, fps, comparador, show_models, tracks,
+                     decision_mode, primary_model, classic_enabled):
+    """Muestra el video sin paneles encima y concentra estadísticas en una barra lateral."""
+    width, height = DASHBOARD_WIDTH, DASHBOARD_HEIGHT
+    sidebar_w = DASHBOARD_SIDEBAR_WIDTH
+    video_w = width - sidebar_w
+    canvas = np.full((height, width, 3), (13, 17, 23), dtype=np.uint8)
+
+    fh, fw = frame.shape[:2]
+    scale = min(video_w / max(fw, 1), height / max(fh, 1))
+    rw, rh = max(1, int(fw * scale)), max(1, int(fh * scale))
+    resized = cv2.resize(frame, (rw, rh), interpolation=cv2.INTER_AREA)
+    vx, vy = (video_w - rw) // 2, (height - rh) // 2
+    canvas[vy:vy + rh, vx:vx + rw] = resized
+    cv2.rectangle(canvas, (0, 0), (video_w - 1, height - 1), (60, 70, 82), 1)
+
+    sx = video_w
+    cv2.rectangle(canvas, (sx, 0), (width, height), (20, 25, 33), -1)
+    x, content_w = sx + 22, sidebar_w - 44
+
+    _dashboard_text(canvas, "UAV / RE-IDENTIFICACION", x, 42, 0.63, (245, 248, 252), 2)
+    _dashboard_text(canvas, "Deteccion de personas y analisis de identidad",
+                    x, 68, 0.37, (150, 163, 178), 1)
+    cv2.line(canvas, (x, 88), (width - 20, 88), (65, 76, 90), 1)
+
+    _dashboard_text(canvas, "ESTADO DEL SISTEMA", x, 119, 0.43, (115, 194, 255), 1)
+    _dashboard_text(canvas, f"Modelo: {primary_model}", x, 147, 0.45, (232, 237, 243), 1)
+    _dashboard_text(canvas, f"Decision: {decision_mode.upper()}", x, 172, 0.42, (232, 237, 243), 1)
+    _dashboard_text(canvas, f"HOG / LBP / HSV: {'ACTIVO' if classic_enabled else 'INACTIVO'}",
+                    x, 197, 0.40, (120, 220, 160) if classic_enabled else (170, 170, 170), 1)
+
+    _dashboard_text(canvas, "PERSONAS EN AREA", x, 235, 0.43, (115, 194, 255), 1)
+    gap = 8
+    card_w = (content_w - 2 * gap) // 3
+    cards = [
+        ("TOTAL", counter.current_total, (235, 240, 246)),
+        ("ID", counter.current_identified, (70, 220, 125)),
+        ("NO ID", counter.current_unknown, (40, 170, 255)),
+    ]
+    for i, (label, value, color) in enumerate(cards):
+        cx = x + i * (card_w + gap)
+        cv2.rectangle(canvas, (cx, 249), (cx + card_w, 319), (34, 42, 53), -1)
+        cv2.rectangle(canvas, (cx, 249), (cx + card_w, 319), (65, 78, 94), 1)
+        _dashboard_text(canvas, label, cx + 10, 270, 0.34, (155, 168, 182), 1)
+        _dashboard_text(canvas, value, cx + 10, 304, 0.88, color, 2)
+
+    _dashboard_text(canvas, "FPS", x, 348, 0.37, (155, 168, 182), 1)
+    _dashboard_text(canvas, f"{fps:.1f}", x + 58, 348, 0.43, (235, 240, 246), 1)
+    _dashboard_text(canvas, "Pico", x + 145, 348, 0.37, (155, 168, 182), 1)
+    _dashboard_text(canvas, counter.peak_people, x + 190, 348, 0.43, (235, 240, 246), 1)
+    _dashboard_text(canvas, "Tracks", x + 275, 348, 0.37, (155, 168, 182), 1)
+    _dashboard_text(canvas, len(counter.unique_tracks_seen), x + 335, 348, 0.43, (235, 240, 246), 1)
+
+    cv2.line(canvas, (x, 370), (width - 20, 370), (65, 76, 90), 1)
+    _dashboard_text(canvas, "TRACKS DETECTADOS", x, 400, 0.43, (115, 194, 255), 1)
+    active = [t for t in tracks if t.is_confirmed() and t.age < TRACK_PERSISTENCE_FRAMES]
+    if not active:
+        _dashboard_text(canvas, "No hay personas confirmadas", x, 430, 0.39,
+                        (145, 155, 168), 1)
+    else:
+        for i, track in enumerate(active[:4]):
+            yy = 430 + i * 27
+            identity = track.current_identity
+            color = (80, 220, 130) if identity != "Desconocido" else (40, 170, 255)
+            _dashboard_text(canvas, f"#{track.track_id}", x, yy, 0.40, (180, 190, 202), 1)
+            _dashboard_text(canvas, identity, x + 55, yy, 0.40, color, 1,
+                            max_width=content_w - 145)
+            _dashboard_text(canvas, f"{track.current_confidence:.2f}",
+                            width - 85, yy, 0.40, color, 1)
+
+    cv2.line(canvas, (x, 550), (width - 20, 550), (65, 76, 90), 1)
+    if show_models and comparador is not None:
+        _dashboard_text(canvas, "COMPARACION DE MODELOS", x, 580, 0.43,
+                        (115, 194, 255), 1)
+        _dashboard_text(canvas, "MODELO", x, 608, 0.33, (150, 164, 180), 1)
+        _dashboard_text(canvas, ">UMBR", x + 155, 608, 0.33, (150, 164, 180), 1)
+        _dashboard_text(canvas, "SIM", x + 235, 608, 0.33, (150, 164, 180), 1)
+        _dashboard_text(canvas, "ms", x + 315, 608, 0.33, (150, 164, 180), 1)
+        for i, row in enumerate(comparador.summary()[:6]):
+            yy = 638 + i * 31
+            name = row["modelo"].replace(" (principal)", "*")
+            selected = row["modelo"].replace(" (principal)", "") == primary_model
+            color = (255, 220, 110) if selected else (215, 222, 231)
+            ms = "-" if row["ms_medio"] is None else f"{row['ms_medio']:.0f}"
+            _dashboard_text(canvas, name, x, yy, 0.36, color, 1, max_width=145)
+            _dashboard_text(canvas, f"{row['pct_identificadas']:.0f}%", x + 155, yy, 0.36, color, 1)
+            _dashboard_text(canvas, f"{row['conf_media']:.2f}", x + 235, yy, 0.36, color, 1)
+            _dashboard_text(canvas, ms, x + 315, yy, 0.36, color, 1)
+        _dashboard_text(canvas, "%>UMBR = porcentaje que supera umbral, no accuracy.",
+                        x, 834, 0.30, (160, 172, 186), 1)
+        _dashboard_text(canvas, "La exactitud requiere etiquetas reales.", x, 854,
+                        0.32, (160, 172, 186), 1)
+    else:
+        _dashboard_text(canvas, "Comparacion oculta (tecla M)", x, 590, 0.38,
+                        (145, 155, 168), 1)
+
+    cv2.rectangle(canvas, (0, height - 32), (video_w - 1, height - 1), (15, 20, 27), -1)
+    _dashboard_text(canvas, "Q Salir   S Guardar   R Reiniciar   M Modelos   V Visualizaciones",
+                    16, height - 10, 0.38, (205, 214, 224), 1, max_width=video_w - 30)
+    return canvas
+
 # ============================================================================
 # MAIN
 # ============================================================================
@@ -694,7 +836,7 @@ def main():
     print("="*70)
 
     cv2.namedWindow('ReID + Contador', cv2.WINDOW_NORMAL)
-    cv2.resizeWindow('ReID + Contador', 1280, 720)
+    cv2.resizeWindow('ReID + Contador', DASHBOARD_WIDTH, DASHBOARD_HEIGHT)
 
     # Cargar YOLO
     print("\n📦 Cargando YOLO...")
@@ -721,7 +863,16 @@ def main():
         logger.error("La base profunda está vacía: %s", ruta_base_principal)
         return
     print(f"✅ Base profunda: {len(base)} persona(s)")
-    umbral_principal = get_threshold()
+    umbral_principal = float(os.environ.get("REID_THRESHOLD", get_threshold()))
+    logger.info(
+        "Decisión Re-ID: modo=%s | modelo=%s | umbral=%.3f | margen=%.3f",
+        REID_DECISION_MODE, get_model_name(), umbral_principal, IDENTIFICATION_MIN_MARGIN
+    )
+    if len(base) == 1:
+        logger.warning(
+            "La galería contiene una sola identidad. No es posible evaluar el rechazo "
+            "de desconocidos con una única clase; añade varias identidades."
+        )
 
     # Cargar o generar galería HOG/LBP/HSV desde las mismas carpetas.
     base_clasica = extractor_clasico = None
@@ -863,9 +1014,12 @@ def main():
     print("\n" + "="*70)
     print("🚀 INICIANDO DETECCIÓN Y CONTEO")
     print("="*70)
-    print(f"🔎 Análisis inicial: {REID_ANALYSIS_SECONDS:.0f}s; consenso de "
-          f"{MIN_REID_MODEL_VOTES}/{len(voting_models)} modalidades "
-          f"(cinco arquitecturas + HOG/LBP/HSV si está disponible)")
+    print(f"🔎 Ventana temporal: {REID_ANALYSIS_SECONDS:.0f}s")
+    print(f"🧭 Decisión: {REID_DECISION_MODE} | Modelo principal: {get_model_name()}")
+    if REID_DECISION_MODE == "consensus":
+        print(f"   Requiere {MIN_REID_MODEL_VOTES} votos entre {len(voting_models)} modalidades.")
+    else:
+        print("   Usa el modelo principal y su estabilidad temporal.")
     print("⌨️  Controles:")
     print("   - 'q': Salir (guarda estadísticas)")
     print("   - 's': Guardar estadísticas ahora")
@@ -1047,9 +1201,8 @@ def main():
                                     track.reid_analysis_samples.append(model_results)
                                     elapsed = time.monotonic() - track.reid_analysis_started_at
                                     if elapsed >= REID_ANALYSIS_SECONDS:
-                                        identity, confidence, votes = resolve_temporal_consensus(
-                                            track.reid_analysis_samples, model_names=voting_models,
-                                            min_votes=MIN_REID_MODEL_VOTES)
+                                        identity, confidence, votes = resolver_identidad(
+                                            track.reid_analysis_samples, voting_models)
                                         track.reid_analysis_complete = True
                                         track.reid_analysis_samples.clear()
                                         logger.info(
@@ -1059,9 +1212,8 @@ def main():
                                     else:
                                         identity, confidence = "Desconocido", 0.0
                                 else:
-                                    identity, confidence, _ = resolve_temporal_consensus(
-                                        [model_results], model_names=voting_models,
-                                        min_votes=MIN_REID_MODEL_VOTES)
+                                    identity, confidence, _ = resolver_identidad(
+                                        [model_results], voting_models)
                                     track.update_identity(identity, confidence, frame_count)
 
                                 # Pruebas en tiempo real (solo si PRUEBAS_MODO está activo)
@@ -1126,14 +1278,14 @@ def main():
             fps_counter = 0
             fps_start_time = current_time
 
-        # Panel de conteo
-        draw_counting_panel(original_frame, counter, fps)
-        if comparador and show_cmp_panel:
-            comparador.draw_panel(original_frame)
         if monitor:
             monitor.dibujar(original_frame, tracks)
 
-        cv2.imshow("ReID + Contador", original_frame)
+        dashboard = render_dashboard(
+            original_frame, counter, fps, comparador, show_cmp_panel, tracks,
+            REID_DECISION_MODE, get_model_name(), base_clasica is not None
+        )
+        cv2.imshow("ReID + Contador", dashboard)
         if monitor:
             monitor.fin_iteracion()
 

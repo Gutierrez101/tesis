@@ -88,7 +88,11 @@ def letterbox(img, size_hw, pad_bgr=(104, 116, 124)):
 
 
 class TimmExtractor:
-    """Extractor para RepViT / EfficientFormerV2 / FastViT / SwiftFormer."""
+    """Extractor ImageNet para RepViT/EfficientFormerV2/FastViT/SwiftFormer.
+
+    pretrained=True carga pesos generales ImageNet. No implica entrenamiento
+    específico para identificación/re-identificación de personas.
+    """
     MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32)
     STD = np.array([0.229, 0.224, 0.225], dtype=np.float32)
 
@@ -145,5 +149,16 @@ def build_extractor(device='cpu', model_name=None):
         return TimmExtractor(name, device=device)
     # --- comportamiento original: OSNet con torchreid ---
     from torchreid.utils import FeatureExtractor
+    osnet_path = os.environ.get("OSNET_MODEL_PATH", MODEL_PATH)
+    if "imagenet" in os.path.basename(osnet_path).lower():
+        print(
+            "⚠️ OSNet usa pesos ImageNet. Para person Re-ID configura un checkpoint "
+            "entrenado en Market1501/MSMT17 mediante OSNET_MODEL_PATH."
+        )
+    if not os.path.isfile(osnet_path):
+        raise FileNotFoundError(
+            f"No existe el checkpoint OSNet: {osnet_path}. "
+            "Configura OSNET_MODEL_PATH con un peso compatible."
+        )
     return FeatureExtractor(model_name='osnet_x1_0',
-                            model_path=MODEL_PATH, device=device)
+                            model_path=osnet_path, device=device)

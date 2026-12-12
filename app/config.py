@@ -19,6 +19,9 @@ IDENTIFICATION_THRESHOLDS = {
 }
 DEFAULT_THRESHOLD = 0.70
 
+# Margen mínimo entre la primera y segunda identidad (override REID_MIN_MARGIN).
+DEFAULT_IDENTIFICATION_MIN_MARGIN = 0.02
+
 # Pesos de la fusión clásica. HSV depende directamente del color de vestimenta.
 CLASSIC_REID_WEIGHTS = {
     'hog': 0.50,
