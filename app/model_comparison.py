@@ -132,8 +132,11 @@ class _Slot:
         order = np.argsort(-sims)
         i = int(order[0])
         score = float(sims[i])
+        margin = score - float(sims[order[1]]) if len(order) > 1 else 1.0
+        min_margin = float(os.environ.get("REID_MIN_MARGIN", "0.02"))
         ranked_names = [self.names[index] for index in order]
-        return (self.names[i] if score >= self.threshold else "Desconocido"), score, ranked_names
+        accepted = score >= self.threshold and margin >= min_margin
+        return (self.names[i] if accepted else "Desconocido"), score, ranked_names
 
 
 class MultiModelEvaluator:
